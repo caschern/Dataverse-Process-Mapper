@@ -99,7 +99,7 @@ li { color:#993c1d; }
                 sb.AppendLine("<tr>" +
                     $"<td><a href=\"{Uri.EscapeDataString(e.File)}\">{E(e.Item.Name)}</a></td>" +
                     $"<td>{E(e.Item.StateLabel)}</td>" +
-                    $"<td>{E(string.IsNullOrEmpty(e.Item.PrimaryEntity) ? "—" : e.Item.PrimaryEntity)}</td>" +
+                    $"<td>{E(e.Item.PrimaryTable ?? "—")}</td>" +
                     $"<td class=\"num\">{e.Steps}</td></tr>");
             }
             sb.AppendLine("</tbody></table>");

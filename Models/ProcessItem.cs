@@ -35,6 +35,17 @@ namespace DataverseProcessMapper.Models
         /// <summary>Logical name of the table the process runs against, when applicable.</summary>
         public string PrimaryEntity { get; set; }
 
+        /// <summary>
+        /// <see cref="PrimaryEntity"/> when it names a real table, else null.
+        /// Dataverse stores "none" for a cloud flow, and an export that says a
+        /// flow runs "against the none table" misleads whoever reads it.
+        /// </summary>
+        public string PrimaryTable =>
+            string.IsNullOrWhiteSpace(PrimaryEntity) ||
+            PrimaryEntity.Trim().Equals("none", StringComparison.OrdinalIgnoreCase)
+                ? null
+                : PrimaryEntity;
+
         /// <summary>statecode: 0 = Draft, 1 = Activated, 2 = Suspended.</summary>
         public int State { get; set; }
 

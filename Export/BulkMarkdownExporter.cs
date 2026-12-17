@@ -107,8 +107,8 @@ namespace DataverseProcessMapper.Exporters
                 sb.AppendLine();
 
                 var facts = new List<string> { "a " + e.Item.CategoryLabel };
-                if (!string.IsNullOrEmpty(e.Item.PrimaryEntity))
-                    facts.Add("running against the " + MarkdownExporter.Code(e.Item.PrimaryEntity) + " table");
+                if (e.Item.PrimaryTable != null)
+                    facts.Add("running against the " + MarkdownExporter.Code(e.Item.PrimaryTable) + " table");
                 facts.Add("currently " + e.Item.StateLabel.ToLowerInvariant());
                 facts.Add("made up of " + e.Steps + " steps");
 

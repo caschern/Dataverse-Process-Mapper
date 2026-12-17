@@ -66,7 +66,7 @@ namespace DataverseProcessMapper.Exporters
             sb.AppendLine($"<h1>{E(map.Graph.Title)}</h1>");
             sb.AppendLine("<table class=\"meta\"><tbody>");
             Meta(sb, "Type", item?.CategoryLabel);
-            Meta(sb, "Primary table", string.IsNullOrEmpty(item?.PrimaryEntity) ? "—" : item.PrimaryEntity);
+            Meta(sb, "Primary table", item?.PrimaryTable ?? "—");
             var trigger = Parsing.TriggerSummary.ForItem(item);
             if (trigger != null) Meta(sb, "Trigger", trigger);
             Meta(sb, "Status", item?.StateLabel);
@@ -183,13 +183,11 @@ namespace DataverseProcessMapper.Exporters
 })();
 </script>";
 
-        /// <summary>Renders the children of <paramref name="parentId"/> (null = top level).</summary>
+        /// <summary>Renders the children of <paramref name="parentId"/> (null = top level), in run order.</summary>
         private static void AppendNodeTree(StringBuilder sb, ProcessGraph graph, string parentId)
         {
-            foreach (var n in graph.Nodes)
+            foreach (var n in StepOrder.Children(graph, parentId))
             {
-                if (n.ParentId != parentId) continue;
-
                 var header = $"<span class=\"dot {KindClass(n.Kind)}\"></span><b>{E(n.Label.Replace("\n", " "))}</b>" +
                              (string.IsNullOrEmpty(n.Subtitle) ? "" : $" <span class=\"muted\">· {E(n.Subtitle)}</span>");
 

@@ -62,8 +62,8 @@ namespace DataverseProcessMapper.Exporters
             if (item != null)
             {
                 facts.Add("a " + item.CategoryLabel);
-                if (!string.IsNullOrEmpty(item.PrimaryEntity))
-                    facts.Add("running against the " + Code(item.PrimaryEntity) + " table");
+                if (item.PrimaryTable != null)
+                    facts.Add("running against the " + Code(item.PrimaryTable) + " table");
                 facts.Add("currently " + item.StateLabel.ToLowerInvariant());
             }
             facts.Add("made up of " + graph.StepCount + " steps");
@@ -143,7 +143,7 @@ namespace DataverseProcessMapper.Exporters
         {
             int heading = Math.Min(depth, MaxHeadingDepth);
 
-            foreach (var node in graph.Nodes.Where(n => n.ParentId == parentId))
+            foreach (var node in StepOrder.Children(graph, parentId))
             {
                 sb.AppendLine(new string('#', heading) + " " + HeadingText(Clean(node.Label)));
                 sb.AppendLine();
@@ -153,6 +153,9 @@ namespace DataverseProcessMapper.Exporters
                 bool sameAsKind = string.IsNullOrEmpty(node.Subtitle)
                     || node.Subtitle.Equals(kind, StringComparison.OrdinalIgnoreCase);
                 sb.AppendLine("*" + kind + (sameAsKind ? "" : " · " + Clean(node.Subtitle)) + "*");
+                sb.AppendLine();
+
+                sb.AppendLine(Location(graph, node));
                 sb.AppendLine();
 
                 AppendRelationships(sb, graph, node);
@@ -177,20 +180,40 @@ namespace DataverseProcessMapper.Exporters
         {
             var lines = new List<string>();
 
+            // The condition goes with the step it gates: "Catch" is retrieved on
+            // its own, and "runs after Try" without "only if Try failed" is the
+            // opposite of what it does.
             var incoming = graph.Edges
                 .Where(e => e.ToId == node.Id && !e.IsBack && graph[e.FromId]?.Id != node.ParentId)
-                .Select(e => Clean(graph[e.FromId]?.Label))
-                .Where(l => !string.IsNullOrEmpty(l))
+                .Select(e =>
+                {
+                    var from = Clean(graph[e.FromId]?.Label);
+                    if (string.IsNullOrEmpty(from)) return null;
+                    var statuses = RunAfterStatuses(e.Label);
+                    if (statuses == null) return "**" + from + "**";
+                    return "**" + from + "** (" + (statuses.Count == 0
+                        ? "whatever its outcome"
+                        : "only if it " + JoinWithOr(statuses.Select(s => PastTense(s)).ToList())) + ")";
+                })
+                .Where(l => l != null)
                 .Distinct()
                 .ToList();
             if (incoming.Count > 0)
-                lines.Add("Runs after " + JoinWithAnd(incoming.Select(l => "**" + l + "**").ToList()) + ".");
+                lines.Add("Runs after " + JoinWithAnd(incoming) + ".");
 
+            var self = Clean(node.Label);
             foreach (var e in graph.Edges.Where(e => e.FromId == node.Id && !string.IsNullOrEmpty(e.Label)))
             {
                 var target = Clean(graph[e.ToId]?.Label);
-                if (!string.IsNullOrEmpty(target))
+                if (string.IsNullOrEmpty(target)) continue;
+                var statuses = RunAfterStatuses(e.Label);
+                if (statuses == null)
                     lines.Add("If **" + Clean(e.Label) + "**, continues to **" + target + "**.");
+                else if (statuses.Count == 0)
+                    lines.Add("Whatever the outcome of **" + self + "**, continues to **" + target + "**.");
+                else
+                    lines.Add("If **" + self + "** " + JoinWithOr(statuses.Select(s => PresentTense(s)).ToList()) +
+                              ", continues to **" + target + "**.");
             }
 
             if (lines.Count == 0) return;
@@ -231,6 +254,87 @@ namespace DataverseProcessMapper.Exporters
                 sb.AppendLine(fence);
                 sb.AppendLine();
             }
+        }
+
+        /// <summary>
+        /// "Location: **Order sync** › Try › Check stock (Yes branch)." Retrieval
+        /// cuts this file at headings, so a step's section is usually read
+        /// without the headings above it — and past six levels Markdown has no
+        /// deeper heading to show the nesting at all. This line keeps the
+        /// process and every enclosing container with each step.
+        /// </summary>
+        private static string Location(ProcessGraph graph, ProcessNode node)
+        {
+            var parts = new List<string>();
+            var child = node;
+            var parent = node.ParentId == null ? null : graph[node.ParentId];
+            for (int guard = 0; parent != null && guard < 10000; guard++)
+            {
+                var branch = BranchName(graph, parent, child);
+                parts.Add(Clean(parent.Label) + (branch == null ? "" : " (" + Clean(branch) + " branch)"));
+                child = parent;
+                parent = parent.ParentId == null ? null : graph[parent.ParentId];
+            }
+            parts.Add("**" + Clean(graph.Title) + "**");
+            parts.Reverse();
+            return "Location: " + string.Join(" › ", parts) + (node.ParentId == null ? " (top level)" : "") + ".";
+        }
+
+        /// <summary>Which branch of a condition <paramref name="child"/> sits in, when that can be told.</summary>
+        private static string BranchName(ProcessGraph graph, ProcessNode condition, ProcessNode child)
+        {
+            if (condition.Kind != NodeKind.Condition) return null;
+            // Flow ids are paths: <condition>/yes/<step>, <condition>/no/<step>.
+            if (child.Id.StartsWith(condition.Id + "/yes/", StringComparison.Ordinal)) return "Yes";
+            if (child.Id.StartsWith(condition.Id + "/no/", StringComparison.Ordinal)) return "No";
+            // Otherwise, the label on the connector into the branch's first step.
+            var edge = graph.Edges.FirstOrDefault(e => e.FromId == condition.Id && e.ToId == child.Id
+                                                       && !string.IsNullOrEmpty(e.Label));
+            return edge != null && RunAfterStatuses(edge.Label) == null ? edge.Label : null;
+        }
+
+        /// <summary>
+        /// The statuses a run-after connector stands for: empty for "always"
+        /// (any outcome), null when the label is not a run-after one at all
+        /// (a branch's "Yes", a classic loop's "repeat").
+        /// </summary>
+        private static List<string> RunAfterStatuses(string label)
+        {
+            if (string.IsNullOrEmpty(label)) return null;
+            if (label.Equals("always", StringComparison.OrdinalIgnoreCase)) return new List<string>();
+            var parts = label.Split('/').Select(p => p.Trim()).ToList();
+            return parts.All(p => PastTense(p) != null) ? parts : null;
+        }
+
+        private static string PastTense(string status)
+        {
+            switch (status.ToLowerInvariant())
+            {
+                case "succeeded": return "succeeded";
+                case "failed": return "failed";
+                case "skipped": return "was skipped";
+                case "timedout": return "timed out";
+                default: return null;
+            }
+        }
+
+        private static string PresentTense(string status)
+        {
+            switch (status.ToLowerInvariant())
+            {
+                case "succeeded": return "succeeds";
+                case "failed": return "fails";
+                case "skipped": return "is skipped";
+                case "timedout": return "times out";
+                default: return status;
+            }
+        }
+
+        private static string JoinWithOr(List<string> parts)
+        {
+            if (parts.Count == 0) return "";
+            if (parts.Count == 1) return parts[0];
+            return string.Join(", ", parts.Take(parts.Count - 1)) + " or " + parts.Last();
         }
 
         // ---------- helpers ----------

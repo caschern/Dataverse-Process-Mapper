@@ -184,7 +184,11 @@ namespace DataverseProcessMapper.UI
             {
                 foreach (var kv in node.Details)
                 {
-                    int row = _grid.Rows.Add(kv.Key, kv.Value ?? "");
+                    // A grid row can't lay out a 50 KB schema, so the cell shows
+                    // the start of a long value; the row keeps the whole of it
+                    // for Copy value and FetchXML Builder.
+                    int row = _grid.Rows.Add(kv.Key, Parsing.DetailText.ForDisplay(kv.Value) ?? "");
+                    _grid.Rows[row].Tag = kv.Value;
                     // Pretty-printed XML (multi-line) reads better in monospace.
                     if (kv.Value != null && kv.Value.IndexOf('\n') >= 0)
                         _grid.Rows[row].Cells[1].Style.Font = _monoFont;
@@ -214,14 +218,15 @@ namespace DataverseProcessMapper.UI
             AutoFitWidth(node);
         }
 
+        /// <summary>The whole value of the selected row, not the shortened text the cell shows.</summary>
         private string CurrentValue()
-            => _grid.CurrentRow?.Cells[1].Value as string;
+            => _grid.CurrentRow?.Tag as string ?? _grid.CurrentRow?.Cells[1].Value as string;
 
         /// <summary>True for a fetchXml value that wasn't truncated (safe to reuse).</summary>
         private static bool IsCompleteFetchXml(string value)
         {
             if (string.IsNullOrEmpty(value)) return false;
-            if (value.EndsWith("…")) return false; // truncated — would be invalid XML
+            if (Parsing.DetailText.IsCut(value)) return false; // truncated — would be invalid XML
             return value.TrimStart().StartsWith("<fetch", StringComparison.OrdinalIgnoreCase);
         }
 
@@ -243,13 +248,14 @@ namespace DataverseProcessMapper.UI
                     int kw = TextRenderer.MeasureText(kv.Key, _grid.Font).Width;
                     if (kw > longestKey) longestKey = kw;
                 }
-                if (!string.IsNullOrEmpty(kv.Value))
+                var shown = Parsing.DetailText.ForDisplay(kv.Value);
+                if (!string.IsNullOrEmpty(shown))
                 {
                     // Multi-line values (pretty-printed XML): the widest LINE is
                     // what matters, not the whole string laid out end to end.
-                    bool multiline = kv.Value.IndexOf('\n') >= 0;
+                    bool multiline = shown.IndexOf('\n') >= 0;
                     var font = multiline ? _monoFont : _grid.Font;
-                    foreach (var line in kv.Value.Split('\n'))
+                    foreach (var line in shown.Split('\n'))
                     {
                         int vw = TextRenderer.MeasureText(line.TrimEnd('\r'), font).Width;
                         if (vw > longestValue) longestValue = vw;

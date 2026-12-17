@@ -59,7 +59,7 @@ namespace DataverseProcessMapper.Parsing
                         NodeShape.Stadium,
                         id: ChildId("trigger", t.Name),
                         subtitle: ShortType((t.Value as JObject)?["type"]?.ToString()));
-                    node.Details = ExtractDetails(t.Value as JObject);
+                    node.Details = ExtractDetails(t.Value as JObject, isTrigger: true);
                     triggerIds.Add(node.Id);
                 }
             }
@@ -326,7 +326,7 @@ namespace DataverseProcessMapper.Parsing
         // ---------- details extraction ----------
 
         /// <summary>Builds the label/value pairs shown in the details panel and HTML export.</summary>
-        private static List<KeyValuePair<string, string>> ExtractDetails(JObject body)
+        private static List<KeyValuePair<string, string>> ExtractDetails(JObject body, bool isTrigger = false)
         {
             var details = new List<KeyValuePair<string, string>>();
             if (body == null) return details;
@@ -393,9 +393,11 @@ namespace DataverseProcessMapper.Parsing
                         break;
                 }
 
+                // A condition's No branch sits under "else", and counts too.
                 var nested = body["actions"] as JObject;
-                if (nested != null && IsControlType(type))
-                    Add("Nested actions", nested.Count.ToString());
+                var elseActions = (body["else"] as JObject)?["actions"] as JObject;
+                if ((nested != null || elseActions != null) && IsControlType(type))
+                    Add("Nested actions", ((nested?.Count ?? 0) + (elseActions?.Count ?? 0)).ToString());
 
                 var recurrence = body["recurrence"] as JObject;
                 if (recurrence != null)
@@ -417,6 +419,8 @@ namespace DataverseProcessMapper.Parsing
                 }
 
                 Add("Split on", body["splitOn"]?.ToString());
+
+                AddSettings(body, type, isTrigger, Add);
 
                 var runAfter = body["runAfter"] as JObject;
                 if (runAfter != null && runAfter.Count > 0)
@@ -443,6 +447,125 @@ namespace DataverseProcessMapper.Parsing
                 default: return false;
             }
         }
+
+        // ---------- settings ----------
+
+        private static readonly HashSet<string> KnownRuntimeSettings = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "concurrency", "secureData", "paginationPolicy", "contentTransfer", "staticResult"
+        };
+
+        /// <summary>
+        /// The step's Settings pane: concurrency control, secure inputs and
+        /// outputs, pagination, chunking, timeout. Power Automate stores these
+        /// beside "inputs" (runtimeConfiguration, operationOptions, limit), not
+        /// inside them, and they change what the flow does — a loop that takes
+        /// one item at a time, a trigger that queues its runs — so they are
+        /// written in the designer's own words. A loop or trigger with
+        /// concurrency control left off says "Off", so a reader can tell that
+        /// apart from a setting the export did not include.
+        /// </summary>
+        private static void AddSettings(JObject body, string type, bool isTrigger, Action<string, string> add)
+        {
+            bool isLoop = string.Equals(type, "Foreach", StringComparison.OrdinalIgnoreCase);
+            bool isUntil = string.Equals(type, "Until", StringComparison.OrdinalIgnoreCase);
+            var runtime = body["runtimeConfiguration"] as JObject;
+            var options = body["operationOptions"]?.ToString();
+
+            // Concurrency: "repetitions" for a loop's iterations, "runs" for a trigger's runs.
+            var concurrency = runtime?["concurrency"] as JObject;
+            var degree = isTrigger
+                ? concurrency?["runs"] ?? concurrency?["repetitions"]
+                : concurrency?["repetitions"] ?? concurrency?["runs"];
+            string unit = isTrigger ? "run" : "iteration";
+            if (degree != null && degree.Type != JTokenType.Null)
+                add("Concurrency control", ConcurrencyText(degree, unit));
+            else if (isLoop && HasOption(options, "Sequential"))
+                add("Concurrency control", ConcurrencyText(new JValue(1), unit));
+            else if (isLoop || isTrigger)
+                add("Concurrency control", "Off");
+            if (concurrency != null)
+            {
+                add("Maximum waiting runs", Compact(concurrency["maximumWaitingRuns"]));
+                foreach (var p in concurrency.Properties())
+                {
+                    var name = p.Name.ToLowerInvariant();
+                    if (name == "runs" || name == "repetitions" || name == "maximumwaitingruns") continue;
+                    add("Concurrency/" + p.Name, Compact(p.Value));
+                }
+            }
+
+            var secure = (runtime?["secureData"] as JObject)?["properties"] as JArray;
+            if (secure != null)
+            {
+                var hidden = secure.Select(v => v.ToString()).ToList();
+                if (hidden.Contains("inputs", StringComparer.OrdinalIgnoreCase)) add("Secure inputs", "On");
+                if (hidden.Contains("outputs", StringComparer.OrdinalIgnoreCase)) add("Secure outputs", "On");
+            }
+
+            var paging = runtime?["paginationPolicy"] as JObject;
+            if (paging != null)
+            {
+                var threshold = Compact(paging["minimumItemCount"]);
+                add("Pagination", string.IsNullOrEmpty(threshold) ? "On" : "On, threshold " + threshold);
+            }
+
+            var transfer = runtime?["contentTransfer"] as JObject;
+            if (transfer != null)
+            {
+                var mode = transfer["transferMode"]?.ToString();
+                if (string.Equals(mode, "Chunked", StringComparison.OrdinalIgnoreCase))
+                    add("Allow chunking", "On");
+                else
+                    add("Content transfer", Compact(transfer));
+            }
+
+            var staticResult = runtime?["staticResult"] as JObject;
+            if (staticResult != null && string.Equals(staticResult["staticResultOptions"]?.ToString(),
+                    "Enabled", StringComparison.OrdinalIgnoreCase))
+                add("Static result", "On (returns a configured sample result instead of running)");
+
+            if (runtime != null)
+            {
+                foreach (var p in runtime.Properties())
+                    if (!KnownRuntimeSettings.Contains(p.Name))
+                        add("Settings/" + p.Name, Compact(p.Value));
+            }
+
+            // An Until's limit (count and timeout) is already written as "Limit".
+            var limit = body["limit"] as JObject;
+            if (limit != null && !isUntil)
+            {
+                foreach (var p in limit.Properties())
+                {
+                    if (p.Name.Equals("timeout", StringComparison.OrdinalIgnoreCase))
+                        add("Timeout", Compact(p.Value));
+                    else
+                        add("Limit/" + p.Name, Compact(p.Value));
+                }
+            }
+
+            add("Operation options", options);
+            add("Tracked properties", Compact(body["trackedProperties"]));
+        }
+
+        private static string ConcurrencyText(JToken degree, string unit)
+        {
+            int n;
+            var text = Compact(degree);
+            if (!int.TryParse(text, System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture, out n))
+                return "On, degree of parallelism " + text;
+            if (n == 1)
+                return "On, degree of parallelism 1 (one " + unit + " at a time" +
+                       (unit == "iteration" ? ", in order)" : ")");
+            return "On, degree of parallelism " + n + " (up to " + n + " " + unit + "s at a time)";
+        }
+
+        /// <summary>True when the comma-separated operationOptions include <paramref name="option"/>.</summary>
+        private static bool HasOption(string options, string option)
+            => !string.IsNullOrEmpty(options)
+               && options.Split(',').Any(o => o.Trim().Equals(option, StringComparison.OrdinalIgnoreCase));
 
         /// <summary>
         /// Single-line compact rendering of a JSON value (strings unquoted).
